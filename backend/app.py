@@ -1,15 +1,14 @@
-# backend/app.py  — Final Fixed Version with MongoDB + JSON serialization
+
 import json, time
 from flask import Flask, request, jsonify, render_template
 import requests
 from pymongo import MongoClient
-from bson import ObjectId  # for serialization if needed
+from bson import ObjectId  
 from pathlib import Path
 
-# Initialize Flask app
 app = Flask(__name__, static_folder="static", template_folder="templates")
 
-# Load config.json
+
 BASE_DIR = Path(__file__).resolve().parent
 CONFIG_PATH = BASE_DIR / "config.json"
 
@@ -24,24 +23,16 @@ ABUSE_KEY = cfg.get("ABUSEIPDB_API_KEY")
 MONGO_URI = cfg.get("MONGO_URI", "mongodb://localhost:27017/")
 PORT = cfg.get("APP_PORT", 5000)
 
-# Connect to MongoDB
 client = MongoClient(MONGO_URI)
 db = client["cyber_threat_intel"]
 collection = db["lookups"]
 
-# -----------------------------
-# Custom JSON encoder for ObjectId
-# -----------------------------
 class JSONEncoder(json.JSONEncoder):
     """Ensures MongoDB ObjectIds can be JSON serialized"""
     def default(self, o):
         if isinstance(o, ObjectId):
             return str(o)
         return json.JSONEncoder.default(self, o)
-
-# -----------------------------
-# Routes
-# -----------------------------
 
 @app.route("/")
 def index():
@@ -60,7 +51,6 @@ def lookup():
         "sources": {}
     }
 
-    # --- VirusTotal API ---
     try:
         vt_url = f"https://www.virustotal.com/api/v3/ip_addresses/{ip}"
         vt_headers = {"x-apikey": VT_KEY}
@@ -71,8 +61,6 @@ def lookup():
             result["sources"]["virustotal"] = {"error": f"VT returned {vt_resp.status_code}"}
     except Exception as e:
         result["sources"]["virustotal"] = {"error": str(e)}
-
-    # --- AbuseIPDB API ---
     try:
         abuse_url = "https://api.abuseipdb.com/api/v2/check"
         headers = {"Key": ABUSE_KEY, "Accept": "application/json"}
@@ -84,12 +72,10 @@ def lookup():
             result["sources"]["abuseipdb"] = {"error": f"AbuseIPDB returned {abuse_resp.status_code}"}
     except Exception as e:
         result["sources"]["abuseipdb"] = {"error": str(e)}
-
-    # --- Save to MongoDB ---
     insert_result = collection.insert_one(result)
     result["_id"] = str(insert_result.inserted_id)
 
-    # --- Return clean JSON ---
+    
     return app.response_class(
         response=json.dumps(result, cls=JSONEncoder, indent=2),
         status=200,
@@ -107,9 +93,7 @@ def recent():
         mimetype="application/json"
     )
 
-# -----------------------------
-# Main entry
-# -----------------------------
+
 if __name__ == "__main__":
     print(f"\n🚀 Flask CTI Dashboard running on http://127.0.0.1:{PORT}\n")
     app.run(host="127.0.0.1", port=PORT, debug=True)
