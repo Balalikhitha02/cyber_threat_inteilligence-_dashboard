@@ -1,0 +1,231 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Cyber Threat Intelligence Dashboard</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <!-- Bootstrap -->
+  <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/css/bootstrap.min.css" rel="stylesheet">
+  <!-- Chart.js -->
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.3.0/dist/chart.umd.min.js"></script>
+  <!-- Custom CSS -->
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <div class="container-fluid p-4">
+    <!-- Header -->
+    <div class="d-flex justify-content-between align-items-center mb-4">
+      <div>
+        <h2 class="fw-bold text-gradient">Cyber Threat Intelligence Dashboard</h2>
+        <p class="text-secondary mb-0">Real-time IP / Domain threat analysis using VirusTotal & AbuseIPDB</p>
+      </div>
+      <div class="lookup-box">
+        <input id="ipInput" class="form-control d-inline-block" style="width:240px;" placeholder="Enter IP or domain">
+        <button id="lookupBtn" class="btn btn-primary ms-2">Lookup</button>
+      </div>
+    </div>
+
+    <!-- KPI Summary Cards -->
+    <div class="row g-3 mb-3">
+      <div class="col-md-3">
+        <div class="card stat-card bg-gradient-blue text-center">
+          <div class="card-body">
+            <h6>Total Lookups</h6>
+            <h3 id="totalLookups">0</h3>
+          </div>
+        </div>
+      </div>
+      <div class="col-md-3">
+        <div class="card stat-card bg-gradient-green text-center">
+          <div class="card-body">
+            <h6>Clean IPs</h6>
+            <h3 id="cleanCount">0</h3>
+          </div>
+        </div>
+      </div>
+      <div class="col-md-3">
+        <div class="card stat-card bg-gradient-yellow text-center">
+          <div class="card-body">
+            <h6>Suspicious IPs</h6>
+            <h3 id="suspectCount">0</h3>
+          </div>
+        </div>
+      </div>
+      <div class="col-md-3">
+        <div class="card stat-card bg-gradient-red text-center">
+          <div class="card-body">
+            <h6>Malicious IPs</h6>
+            <h3 id="maliciousCount">0</h3>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Main Dashboard Content -->
+    <div class="row g-3">
+      <!-- Lookup Result Panel -->
+      <div class="col-lg-5">
+        <div class="card p-3">
+          <h5 class="mb-3">Lookup Result</h5>
+          <div id="lookupContainer" class="lookup-card text-center">
+            <p class="text-secondary">No data yet. Perform a lookup to view details.</p>
+          </div>
+        </div>
+      </div>
+
+      <!-- Recent Lookups -->
+      <div class="col-lg-7">
+        <div class="card p-3">
+          <h5 class="mb-3">Recent Lookups (Last 20)</h5>
+          <canvas id="recentChart" height="160"></canvas>
+          <hr>
+          <div id="recentList" class="list-group small"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+<script>
+// ========== FETCH RECENT LOOKUPS ==========
+async function refreshRecent() {
+  const res = await fetch('/api/recent');
+  const data = await res.json();
+
+  // KPI counts
+  document.getElementById('totalLookups').innerText = data.length;
+  let clean = 0, suspect = 0, bad = 0;
+  data.forEach(x => {
+    const abuse = x.sources?.abuseipdb?.data;
+    const score = abuse ? abuse.abuseConfidenceScore || 0 : 0;
+    if (score < 10) clean++; else if (score < 50) suspect++; else bad++;
+  });
+
+
+  document.getElementById('cleanCount').innerText = clean;
+  document.getElementById('suspectCount').innerText = suspect;
+  document.getElementById('maliciousCount').innerText = bad;
+
+  // Chart
+  const labels = data.map(d => new Date(d.timestamp*1000).toLocaleTimeString()).reverse();
+  const chartData = data.map(d => (d.sources?.abuseipdb?.data?.abuseConfidenceScore) || 0).reverse();
+
+  if (window.recentChartObj) {
+    window.recentChartObj.data.labels = labels;
+    window.recentChartObj.data.datasets[0].data = chartData;
+    window.recentChartObj.update();
+  } else {
+    const ctx = document.getElementById('recentChart').getContext('2d');
+    window.recentChartObj = new Chart(ctx, {
+      type: 'line',
+      data: {
+        labels: labels,
+        datasets: [{
+          label: 'Abuse Confidence Score',
+          data: chartData,
+          borderWidth: 2,
+          borderColor: '#3b82f6',
+          tension: 0.3
+        }]
+      },
+      options: { responsive: true, plugins:{legend:{display:false}} }
+    });
+  }
+
+  // Recent list
+  const listDiv = document.getElementById('recentList');
+  listDiv.innerHTML = '';
+  data.forEach(d=>{
+    const abuse = d.sources?.abuseipdb?.data;
+    const score = abuse ? abuse.abuseConfidenceScore : 0;
+    const badge = score>=50?'danger':score>=10?'warning':'success';
+    const li = document.createElement('div');
+    li.className = `list-group-item d-flex justify-content-between align-items-center`;
+    li.innerHTML = `<span><b>${d.ip}</b><br><small>${new Date(d.timestamp*1000).toLocaleString()}</small></span>
+                    <span class="badge bg-${badge}">${score}</span>`;
+    listDiv.appendChild(li);
+  });
+}
+
+// ========== LOOKUP FUNCTION (Enhanced Visualization) ==========
+document.getElementById('lookupBtn').addEventListener('click', async () => {
+  const ip = document.getElementById('ipInput').value.trim();
+  if (!ip) return alert('Enter IP or domain');
+
+  const lookupContainer = document.getElementById('lookupContainer');
+  lookupContainer.innerHTML = `<p>🔎 Fetching data for <b>${ip}</b> ...</p>`;
+
+  try {
+    const res = await fetch(`/api/lookup?ip=${encodeURIComponent(ip)}`);
+    const data = await res.json();
+    renderLookupCard(data);
+    refreshRecent();
+  } catch (err) {
+    lookupContainer.innerHTML = `<p class='text-danger'>Error: ${err}</p>`;
+  }
+});
+
+// ========== RENDER LOOKUP CARD ==========
+function renderLookupCard(data) {
+  const abuse = data.sources?.abuseipdb?.data || {};
+  const vt = data.sources?.virustotal?.data?.attributes || {};
+  const score = abuse.abuseConfidenceScore || 0;
+  const country = abuse.countryCode || vt.country || 'N/A';
+  const isp = abuse.isp || vt.as_owner || 'Unknown';
+  const domain = vt.network || 'N/A';
+  const lastSeen = abuse.lastReportedAt || vt.last_analysis_date || 'N/A';
+
+  const riskLevel = score >= 75 ? 'High'
+                    : score >= 40 ? 'Medium'
+                    : score > 0 ? 'Low' : 'Clean';
+  const badgeColor = score >= 75 ? 'danger' :
+                     score >= 40 ? 'warning' :
+                     score > 0  ? 'info' : 'success';
+
+  const lookupContainer = document.getElementById('lookupContainer');
+  lookupContainer.innerHTML = `
+    <div class="lookup-result">
+      <h5 class="fw-bold mb-2">${data.ip}</h5>
+      <p class="small text-secondary">Last Seen: ${lastSeen}</p>
+      <div class="risk-chart">
+        <canvas id="riskChart" height="130"></canvas>
+      </div>
+
+      <div class="mt-3">
+        <span class="badge bg-${badgeColor} px-3 py-2 fs-6">${riskLevel}</span>
+      </div>
+
+      <div class="mt-4 text-start">
+        <table class="table table-sm table-dark table-striped rounded">
+          <tr><td><b>Country</b></td><td>${country}</td></tr>
+          <tr><td><b>ISP / Org</b></td><td>${isp}</td></tr>
+          <tr><td><b>Network</b></td><td>${domain}</td></tr>
+          <tr><td><b>Abuse Score</b></td><td>${score}</td></tr>
+          <tr><td><b>VirusTotal Detections</b></td><td>${vt.last_analysis_stats ? vt.last_analysis_stats.malicious : 0}</td></tr>
+        </table>
+      </div>
+    </div>
+  `;
+
+  // Donut Chart
+  const ctx = document.getElementById('riskChart').getContext('2d');
+  new Chart(ctx, {
+    type: 'doughnut',
+    data: {
+      labels: ['Risk', 'Clean'],
+      datasets: [{
+        data: [score, 100 - score],
+        backgroundColor: ['#ef4444', '#10b981'],
+        borderWidth: 0
+      }]
+    },
+    options: {
+      cutout: '70%',
+      plugins: { legend: { display: false } }
+    }
+  });
+}
+
+window.onload = refreshRecent;
+</script>
+</body>
+</html>
